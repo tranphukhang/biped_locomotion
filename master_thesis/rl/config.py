@@ -21,9 +21,6 @@ class RewardConfig:
     slip_weight: float = -0.3
     action_rate_weight: float = -0.2
 
-    # Causal mean of tracking error over two nominal steps
-    tracking_window_s: float = 0.4
-
     velocity_sigma: float = 0.03       # m/s
     yaw_sigma: float = 0.5             # rad/s
     tilt_sigma: float = radians(5.0)   # rad
@@ -151,7 +148,12 @@ class RLConfig:
 
     @property
     def tracking_window_ticks(self) -> int:
-        return self.seconds_to_ticks(self.reward.tracking_window_s)
+        # Nominal two-step window; rewards.py uses actual latched step lengths.
+        return 2 * self.baseline.default_step_ticks
+
+    @property
+    def tracking_window_s(self) -> float:
+        return self.tracking_window_ticks * self.baseline.control_dt
 
     def __post_init__(self):
         if not 3 <= self.gait_count <= 6:
