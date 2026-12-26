@@ -14,6 +14,24 @@ from ..newton_backend.firmware_profile import FirmwareProfile
 from .config import RLConfig
 
 
+@torch.no_grad()
+def sample_initial_joint_pos(cfg: RLConfig, nominal_home: torch.Tensor):
+    """Sample actual initial joint pose for selected reset environments.
+
+    nominal_home has shape (number of reset environments, number of joints).
+    The nominal planner/QP home and encoder calibration remain unchanged.
+    """
+    if not cfg.domain.home_randomization_enabled:
+        return nominal_home.clone()
+
+    lo, hi = cfg.domain.home_offset_counts
+    counts = torch.randint(
+        lo, hi + 1, nominal_home.shape, device=nominal_home.device
+    )
+    radians_per_count = 2.0 * math.pi / cfg.sensors.encoder_counts_per_rev
+    return nominal_home + counts.to(nominal_home.dtype) * radians_per_count
+
+
 class RandomizedFirmwareProfile(FirmwareProfile):
     """Variable delay with the existing firmware rate limit.
 

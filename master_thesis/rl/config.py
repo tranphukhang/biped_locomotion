@@ -52,6 +52,11 @@ class DomainRandomizationConfig:
     actuator_voltage_range_v: tuple[float, float] = (6.8, 8.4)
     actuator_delay_range_s: tuple[float, float] = (0.0025, 0.0075)
 
+    # Initial physical joint pose only, sampled at episode reset.
+    # One STS3215 encoder count = 2*pi/4096 rad.
+    home_randomization_enabled: bool = False
+    home_offset_counts: tuple[int, int] = (-32, 32)
+
     # Per-command jitter: separate from the nominal actuator FIFO.
     # Define the range from measurements before enabling.
     jitter_enabled: bool = False
@@ -190,6 +195,12 @@ class RLConfig:
 
         if self.terrain.mode == "rough" and self.terrain.rough_height_range_m is None:
             raise ValueError("Rough height range must be specified")
+
+        lo, hi = self.domain.home_offset_counts
+        if not (isinstance(lo, int) and isinstance(hi, int) and lo <= hi):
+            raise ValueError("Home offsets must be ordered integer counts")
+        if self.sensors.encoder_counts_per_rev <= 0:
+            raise ValueError("Encoder resolution must be positive")
 
         if self.domain.jitter_enabled and self.domain.command_jitter_range_s is None:
             raise ValueError("Jitter range must be specified")

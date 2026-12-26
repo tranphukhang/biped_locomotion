@@ -2,6 +2,7 @@
 # Newton integration: python -m master_thesis.rl.tests.test_randomization --physics --device cpu
 
 import argparse
+import math
 from dataclasses import replace
 
 import torch
@@ -9,7 +10,9 @@ import warp as wp
 
 from isaaclab.actuators.newton import read_group_parameter
 from master_thesis.rl.config import RLConfig
-from master_thesis.rl.randomization import DomainRandomizer, RandomizedFirmwareProfile
+from master_thesis.rl.randomization import (
+    DomainRandomizer, RandomizedFirmwareProfile, sample_initial_joint_pos,
+)
 from master_thesis.newton_backend.firmware_profile import FirmwareProfile
 
 
@@ -53,6 +56,39 @@ def test_delay():
         assert int(profile.last[0]) >= last
         last = int(profile.last[0])
     print("PASS: variable delay preserves command ordering")
+
+
+def test_home():
+    cfg = RLConfig()
+    q_home = torch.linspace(-0.7, 0.7, 10, dtype=torch.float64).repeat(256, 1)
+    original = q_home.clone()
+    ideal = sample_initial_joint_pos(cfg, q_home)
+    torch.testing.assert_close(ideal, original, rtol=0, atol=0)
+    assert ideal.data_ptr() != q_home.data_ptr()
+
+    cfg = replace(cfg, domain=replace(
+        cfg.domain, home_randomization_enabled=True
+    ))
+    assert not cfg.domain.enabled
+    torch.manual_seed(42)
+    actual = sample_initial_joint_pos(cfg, q_home)
+    count_rad = 2.0 * math.pi / cfg.sensors.encoder_counts_per_rev
+    counts = (actual - q_home) / count_rad
+    torch.testing.assert_close(counts, counts.round(), rtol=0, atol=1e-10)
+    lo, hi = cfg.domain.home_offset_counts
+    assert counts.round().min() == lo
+    assert counts.round().max() == hi
+    assert torch.unique(counts.round()).numel() > 1
+    torch.testing.assert_close(q_home, original, rtol=0, atol=0)
+
+    # Reset only selected environments; unselected physical states stay intact.
+    selected = torch.tensor([1, 4, 9])
+    before = actual.clone()
+    actual[selected] = sample_initial_joint_pos(cfg, q_home[selected])
+    mask = torch.ones(len(q_home), dtype=torch.bool)
+    mask[selected] = False
+    torch.testing.assert_close(actual[mask], before[mask], rtol=0, atol=0)
+    print("PASS: ideal home, discrete encoder offsets and independent reset")
 
 
 def test_physics(device):
@@ -135,6 +171,7 @@ def main():
     args = p.parse_args()
 
     test_delay()
+    test_home()
     if args.physics:
         test_physics(args.device)
     print("ALL RANDOMIZATION TESTS PASSED")
