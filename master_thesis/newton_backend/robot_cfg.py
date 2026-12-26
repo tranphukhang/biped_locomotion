@@ -26,7 +26,6 @@ RESISTANCE = 2.74580169718352       # [Ohm]
 ARMATURE = 0.02160563221423854      # [kg m^2]
 MAX_PWM = 0.97
 ERROR_GAIN = 0.166 * 1.1558830785746244
-FIRMWARE_MAX_VELOCITY = 5.1109355980623965  # [rad/s]
 
 
 def read_home():
@@ -70,9 +69,7 @@ def make_motor_cfg():
 
 def make_actuator_cfg(cfg, joint_names, kp_fw):
     """Configure one Newton-native BAM servo group."""
-    delay_steps = int(round(
-        cfg.actuator_command_delay / cfg.physics_dt
-    ))
+    # FirmwareProfile supplies the fixed command delay and rate limit.
     torque_limit = KT * cfg.bam_voltage * MAX_PWM / RESISTANCE
 
     return BamActuatorCfg(
@@ -82,8 +79,8 @@ def make_actuator_cfg(cfg, joint_names, kp_fw):
         kp_fw=kp_fw,
         vin=cfg.bam_voltage,
         vin_drop_gain_range=(0.0, 0.0),
-        min_delay=delay_steps,
-        max_delay=delay_steps,
+        min_delay=0,
+        max_delay=0,
         actuator_effort_limit=torque_limit,
         joint_effort_limit=torque_limit,
         stiff_frictionloss=False,
