@@ -3,4 +3,3 @@ __pycache__/
 .venv/
 .bam12_deps/
 xmls/assets_v8/base_link_raw.STL
-imgui.ini
