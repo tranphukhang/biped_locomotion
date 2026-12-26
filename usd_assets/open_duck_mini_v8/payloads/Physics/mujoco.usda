@@ -1,0 +1,312 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "MuJoCo USD Converter v0.11.0"
+    }
+    defaultPrim = "open_duck_mini_v8"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    subLayers = [
+        @./physics.usda@
+    ]
+    upAxis = "Z"
+)
+
+over "open_duck_mini_v8"
+{
+    over "Geometry"
+    {
+        over "base_link"
+        {
+            over "base" (
+                prepend apiSchemas = ["MjcSiteAPI"]
+            )
+            {
+            }
+
+            over "L0" (
+                prepend apiSchemas = ["MjcSiteAPI"]
+            )
+            {
+            }
+
+            over "R0" (
+                prepend apiSchemas = ["MjcSiteAPI"]
+            )
+            {
+            }
+
+            over "imu" (
+                prepend apiSchemas = ["MjcSiteAPI"]
+            )
+            {
+            }
+
+            over "L1_hip_yaw"
+            {
+                over "L1_hip_yaw_1" (
+                    prepend apiSchemas = ["MjcSiteAPI"]
+                )
+                {
+                }
+
+                over "L2_hip_roll"
+                {
+                    over "L2_hip_roll_1" (
+                        prepend apiSchemas = ["MjcSiteAPI"]
+                    )
+                    {
+                    }
+
+                    over "L3_hip_pitch"
+                    {
+                        over "L3_hip_pitch_1" (
+                            prepend apiSchemas = ["MjcSiteAPI"]
+                        )
+                        {
+                        }
+
+                        over "L4_knee"
+                        {
+                            over "L4_knee_1" (
+                                prepend apiSchemas = ["MjcSiteAPI"]
+                            )
+                            {
+                            }
+
+                            over "L5_ankle"
+                            {
+                                over "L5_ankle_1" (
+                                    prepend apiSchemas = ["MjcSiteAPI"]
+                                )
+                                {
+                                }
+
+                                over "L6_new" (
+                                    prepend apiSchemas = ["MjcSiteAPI"]
+                                )
+                                {
+                                }
+
+                                over "L_ankle" (
+                                    delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                                    prepend apiSchemas = ["MjcJointAPI"]
+                                )
+                                {
+                                }
+                            }
+
+                            over "L_knee" (
+                                delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                                prepend apiSchemas = ["MjcJointAPI"]
+                            )
+                            {
+                            }
+                        }
+
+                        over "L_hip_pitch" (
+                            delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                            prepend apiSchemas = ["MjcJointAPI"]
+                        )
+                        {
+                        }
+                    }
+
+                    over "L_hip_roll" (
+                        delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                        prepend apiSchemas = ["MjcJointAPI"]
+                    )
+                    {
+                    }
+                }
+
+                over "L_hip_yaw" (
+                    delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                    prepend apiSchemas = ["MjcJointAPI"]
+                )
+                {
+                }
+            }
+
+            over "R1_hip_yaw"
+            {
+                over "R1_hip_yaw_1" (
+                    prepend apiSchemas = ["MjcSiteAPI"]
+                )
+                {
+                }
+
+                over "R2_hip_roll"
+                {
+                    over "R2_hip_roll_1" (
+                        prepend apiSchemas = ["MjcSiteAPI"]
+                    )
+                    {
+                    }
+
+                    over "R3_hip_pitch"
+                    {
+                        over "R3_hip_pitch_1" (
+                            prepend apiSchemas = ["MjcSiteAPI"]
+                        )
+                        {
+                        }
+
+                        over "R4_knee"
+                        {
+                            over "R4_knee_1" (
+                                prepend apiSchemas = ["MjcSiteAPI"]
+                            )
+                            {
+                            }
+
+                            over "R5_ankle"
+                            {
+                                over "R5_ankle_1" (
+                                    prepend apiSchemas = ["MjcSiteAPI"]
+                                )
+                                {
+                                }
+
+                                over "R6_new" (
+                                    prepend apiSchemas = ["MjcSiteAPI"]
+                                )
+                                {
+                                }
+
+                                over "R_ankle" (
+                                    delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                                    prepend apiSchemas = ["MjcJointAPI"]
+                                )
+                                {
+                                }
+                            }
+
+                            over "R_knee" (
+                                delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                                prepend apiSchemas = ["MjcJointAPI"]
+                            )
+                            {
+                            }
+                        }
+
+                        over "R_hip_pitch" (
+                            delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                            prepend apiSchemas = ["MjcJointAPI"]
+                        )
+                        {
+                        }
+                    }
+
+                    over "R_hip_roll" (
+                        delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                        prepend apiSchemas = ["MjcJointAPI"]
+                    )
+                    {
+                    }
+                }
+
+                over "R_hip_yaw" (
+                    delete apiSchemas = ["PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
+                    prepend apiSchemas = ["MjcJointAPI"]
+                )
+                {
+                }
+            }
+        }
+    }
+
+    over "Physics"
+    {
+        def MjcActuator "L_hip_yaw"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/L1_hip_yaw/L_hip_yaw>
+        }
+
+        def MjcActuator "L_hip_roll"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/L1_hip_yaw/L2_hip_roll/L_hip_roll>
+        }
+
+        def MjcActuator "L_hip_pitch"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/L1_hip_yaw/L2_hip_roll/L3_hip_pitch/L_hip_pitch>
+        }
+
+        def MjcActuator "L_knee"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/L1_hip_yaw/L2_hip_roll/L3_hip_pitch/L4_knee/L_knee>
+        }
+
+        def MjcActuator "L_ankle"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/L1_hip_yaw/L2_hip_roll/L3_hip_pitch/L4_knee/L5_ankle/L_ankle>
+        }
+
+        def MjcActuator "R_hip_yaw"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/R1_hip_yaw/R_hip_yaw>
+        }
+
+        def MjcActuator "R_hip_roll"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/R1_hip_yaw/R2_hip_roll/R_hip_roll>
+        }
+
+        def MjcActuator "R_hip_pitch"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/R1_hip_yaw/R2_hip_roll/R3_hip_pitch/R_hip_pitch>
+        }
+
+        def MjcActuator "R_knee"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/R1_hip_yaw/R2_hip_roll/R3_hip_pitch/R4_knee/R_knee>
+        }
+
+        def MjcActuator "R_ankle"
+        {
+            uniform token mjc:forceLimited = "true"
+            uniform double mjc:forceRange:max = 3.324549
+            uniform double mjc:forceRange:min = -3.324549
+            custom rel mjc:target
+            append rel mjc:target = </open_duck_mini_v8/Geometry/base_link/R1_hip_yaw/R2_hip_roll/R3_hip_pitch/R4_knee/R5_ankle/R_ankle>
+        }
+    }
+}
+

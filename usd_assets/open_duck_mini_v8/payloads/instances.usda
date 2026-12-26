@@ -1,0 +1,195 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "MuJoCo USD Converter v0.11.0"
+    }
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Scope "Instances"
+{
+    def Xform "base_link" (
+        prepend references = @./geometries.usd@</Geometries/base_link>
+    )
+    {
+        over "base_link" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "L1_hip_yaw" (
+        prepend references = @./geometries.usd@</Geometries/L1_hip_yaw>
+    )
+    {
+        over "L1_hip_yaw" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "L2_hip_roll" (
+        prepend references = @./geometries.usd@</Geometries/L2_hip_roll>
+    )
+    {
+        over "L2_hip_roll" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "L3_hip_pitch" (
+        prepend references = @./geometries.usd@</Geometries/L3_hip_pitch>
+    )
+    {
+        over "L3_hip_pitch" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "L4_knee" (
+        prepend references = @./geometries.usd@</Geometries/L4_knee>
+    )
+    {
+        over "L4_knee" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "L5_ankle" (
+        prepend references = @./geometries.usd@</Geometries/L5_ankle>
+    )
+    {
+        over "L5_ankle" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "left_foot_collision" (
+        prepend references = @./geometries.usd@</Geometries/left_foot_collision>
+    )
+    {
+        over "left_foot_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding:physics = None
+            int mjc:group = 3
+            double[] mjc:solref = [0.02, 1]
+            float newton:contactGap = 0 (
+                limits = {
+                    dictionary hard = {
+                        double minimum = 0
+                    }
+                }
+            )
+            int newton:maxHullVertices = 64
+            token physics:approximation = "convexHull"
+            float physics:density = 1000
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "R1_hip_yaw" (
+        prepend references = @./geometries.usd@</Geometries/R1_hip_yaw>
+    )
+    {
+        over "R1_hip_yaw" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "R2_hip_roll" (
+        prepend references = @./geometries.usd@</Geometries/R2_hip_roll>
+    )
+    {
+        over "R2_hip_roll" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "R3_hip_pitch" (
+        prepend references = @./geometries.usd@</Geometries/R3_hip_pitch>
+    )
+    {
+        over "R3_hip_pitch" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "R4_knee" (
+        prepend references = @./geometries.usd@</Geometries/R4_knee>
+    )
+    {
+        over "R4_knee" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "R5_ankle" (
+        prepend references = @./geometries.usd@</Geometries/R5_ankle>
+    )
+    {
+        over "R5_ankle" (
+            apiSchemas = ["MjcImageableAPI"]
+        )
+        {
+            int mjc:group = 2
+        }
+    }
+
+    def Xform "right_foot_collision" (
+        prepend references = @./geometries.usd@</Geometries/right_foot_collision>
+    )
+    {
+        over "right_foot_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding:physics = None
+            int mjc:group = 3
+            double[] mjc:solref = [0.02, 1]
+            float newton:contactGap = 0 (
+                limits = {
+                    dictionary hard = {
+                        double minimum = 0
+                    }
+                }
+            )
+            int newton:maxHullVertices = 64
+            token physics:approximation = "convexHull"
+            float physics:density = 1000
+            token purpose = "guide"
+        }
+    }
+}
+
