@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.venv/
+.bam12_deps/
+xmls/assets_v8/base_link_raw.STL
