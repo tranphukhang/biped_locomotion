@@ -287,9 +287,25 @@ class RewardModel:
         new_failure = failure & ~self.terminated
         self.terminated |= failure
 
-        reward = self.dt * sum(
-            weights[name] * value for name, value in terms.items()
-        ) + self.cfg.failure_penalty * new_failure.to(self.dtype)
+        # Keep the original reward calculation. The contributions below
+        # already include their weights and control timestep for logging.
+        weighted = {
+            name: weights[name] * value for name, value in terms.items()
+        }
+        failure_penalty = self.cfg.failure_penalty * new_failure.to(self.dtype)
+        reward = self.dt * sum(weighted.values()) + failure_penalty
+
+        reward_terms = {
+            name: self.dt * value for name, value in weighted.items()
+        }
+        reward_terms["termination"] = failure_penalty
+
+        # Report each cause at the tick that first terminates an episode.
+        # Both may be true if tilt and QP failure occur simultaneously.
+        termination_terms = {
+            "tilt": new_failure & self.fallen,
+            "qp_failure": new_failure & ~qp_success,
+        }
 
         self.previous_contact.copy_(s["contact"])
         self.seen_reward |= valid
@@ -300,6 +316,8 @@ class RewardModel:
             "reward": reward,
             "terminated": self.terminated.clone(),
             "terms": terms,
+            "reward_terms": reward_terms,
+            "termination_terms": termination_terms,
             "mean_normal_forces": avg_force,
             "tracking_window_ticks": window.clone(),
             "mean_velocity_error": ev,
