@@ -175,12 +175,9 @@ class RewardModel:
     @torch.no_grad()
     def observe_substep(
         self, actual_contact, foot_normal_forces,
-        root_quat_xyzw, com_height,
+        root_quat_xyzw,
     ):
-        """Collect actual geometric contact, normal loads and fall evidence.
-
-        com_height is relative to the ground, not a global world altitude.
-        """
+        """Collect geometric contact, normal loads and tilt-based fall evidence."""
         if self._start is None:
             raise RuntimeError("Call begin_tick() before substep sampling")
 
@@ -188,16 +185,12 @@ class RewardModel:
         hit = self._bool(actual_contact, (n, 2))
         loads = self._tensor(foot_normal_forces, (n, 2)).abs()
         quat = self._tensor(root_quat_xyzw, (n, 4))
-        height = self._tensor(com_height, (n,))
 
         match = (hit == self._start["contact"]).to(self.dtype).mean(dim=1)
         self.contact_sum += match
         self.force_sum += loads
 
-        self.fallen |= (
-            (self._tilt_cos(quat) < math.cos(self.cfg.fall_tilt))
-            | (height < self.cfg.fall_com_height)
-        )
+        self.fallen |= self._tilt_cos(quat) < math.cos(self.cfg.fall_tilt)
         self.samples += 1
 
     def _tracking_errors(self, xy_error, yaw_error, valid):

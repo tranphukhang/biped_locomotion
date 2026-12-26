@@ -263,12 +263,9 @@ class V8RLEnv(DirectRLEnv):
         self._plan = self._sensor_sample = self._obs_cache = None
 
     def _sample_substep(self):
-        # For flat ground the environment origin is the floor height.
-        # For generated terrain this is the nominal start-platform height.
-        height = self._com()[:, 2] - self.scene.env_origins[:, 2]
         self.rewards.observe_substep(
             self.contacts.active(), self._normal_forces(),
-            self.robot.data.root_quat_w.torch, height,
+            self.robot.data.root_quat_w.torch,
         )
 
     @torch.no_grad()

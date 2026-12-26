@@ -1,6 +1,7 @@
 # Run: python -m master_thesis.rl.tests.test_rewards
 
 from dataclasses import replace
+import math
 import torch
 
 from master_thesis.rl.config import RLConfig
@@ -27,7 +28,7 @@ def main():
     def run_tick(
         k, *, step_ticks=10, local_tick=0, walking=False,
         swing=False, xy_error=0.0, action=None, previous=None,
-        feet_delta=0.0, low_height=False, qp_success=success,
+        feet_delta=0.0, low_height=False, tilt_once=False, qp_success=success,
     ):
         contact = both.clone()
         if swing:
@@ -59,12 +60,17 @@ def main():
             previous_action=zero_action if previous is None else previous,
         )
         forces = contact.to(d) * 6.0
-        height = torch.full((n,), 0.09 if low_height else 0.18, dtype=d)
-        for _ in range(cfg.baseline.physics_substeps):
-            model.observe_substep(contact, forces, quat, height)
+        tilted = quat.clone()
+        angle = math.radians(75.0) / 2
+        tilted[0] = tensor([math.sin(angle), 0, 0, math.cos(angle)])
+        for i in range(cfg.baseline.physics_substeps):
+            sample_quat = tilted if tilt_once and i == 10 else quat
+            model.observe_substep(contact, forces, sample_quat)
 
         com_end = com.clone()
         com_end[:, 0] += xy_error * cfg.baseline.control_dt
+        if low_height:
+            com_end[:, 2] = 0.09
         feet_end = feet.clone()
         feet_end[..., 0] += feet_delta
         return model.finish_tick(
@@ -137,12 +143,20 @@ def main():
     print("PASS: independent tracking-history reset")
 
     model.reset()
-    out = run_tick(0, low_height=True, qp_success=~success)
+    out = run_tick(0, low_height=True)
+    assert not out["terminated"].any()
+    check(out["reward"], 0.0)
+    print("PASS: CoM height does not terminate an upright robot")
+
+    # Env 0 exceeds tilt threshold on only one physics substep;
+    # env 1 stays upright but has a failed QP. Final orientation is upright.
+    qp = torch.tensor([True, False])
+    out = run_tick(1, tilt_once=True, qp_success=qp)
     assert out["terminated"].all()
     check(out["reward"], -3.0)
-    out = run_tick(1, low_height=True, qp_success=~success)
+    out = run_tick(2, tilt_once=True, qp_success=qp)
     check(out["reward"], 0.0)
-    print("PASS: substep fall and QP failure penalty applied only once")
+    print("PASS: transient substep tilt and QP failure penalty applied only once")
     print("ALL REWARD TESTS PASSED")
 
 

@@ -32,9 +32,8 @@ class RewardConfig:
     # Apply once on fall OR QP failure, not multiplied by dt
     failure_penalty: float = -3.0
 
-    # V7 R3 termination criteria
+    # Tilt termination (QP failure is handled separately)
     fall_tilt: float = radians(60.0)   # rad
-    fall_com_height: float = 0.10      # m
 
 
 @dataclass(frozen=True)
