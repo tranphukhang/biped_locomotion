@@ -204,6 +204,13 @@ def main():
     # The baseline controller stays CPU/float64. Newton can run CPU or GPU.
     cfg = BaselineConfig()
     env_cfg = make_env_cfg(cfg, args.device or 'cuda:0')
+    if args.visualizer == ['newton']:
+        from isaaclab.visualizers import VisualizerCfg
+        from isaaclab_visualizers.newton import NewtonGLBackendCfg
+
+        env_cfg.sim.visualizer_cfgs = VisualizerCfg(
+            backend=NewtonGLBackendCfg(show_contacts=True)
+        )
     model = mujoco.MjModel.from_xml_path(str(DEFAULT_SCENE_XML))
     histories = []
     with launch_simulation(env_cfg, args):
