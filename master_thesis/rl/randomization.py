@@ -115,13 +115,10 @@ class DomainRandomizer:
         backend = sim.backend_manager.backend
         self.geom_friction = wp.to_torch(backend.solver.mjw_model.geom_friction)
         mapping = wp.to_torch(backend.solver.mjc_geom_to_newton_shape)
-        ground_ids = [
-            i for i, label in enumerate(backend.model.shape_label)
-            if label.endswith("/GroundPlane/CollisionPlane")
-        ]
-        if len(ground_ids) != 1:
-            raise ValueError("Expected the V8 flat-ground collision plane")
-        ground_mask = mapping == ground_ids[0]
+        from .terrain import ground_shape_id
+
+        ground_id = ground_shape_id(backend.model, cfg.terrain.mode)
+        ground_mask = mapping == ground_id
         if not torch.all(ground_mask.sum(dim=1) == 1):
             raise ValueError("Expected one ground geom per world")
         if self.geom_friction.shape[0] != self.n:
