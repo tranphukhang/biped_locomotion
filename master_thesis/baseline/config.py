@@ -28,7 +28,7 @@ class BaselineConfig:
 
     # LIPM-MPC parameters
     gravity: float = 9.81                 # [m/s^2]
-    lipm_com_height: float = 0.1871354    # [m], settled V8 home CoM height
+    lipm_com_height: float = 0.2    # [m], settled V8 home CoM height
     lipm_prediction_steps: int = 30      # N
 
     # LIPM-MPC cost weights
