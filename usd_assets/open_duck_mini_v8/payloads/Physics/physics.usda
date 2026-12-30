@@ -17,7 +17,7 @@ over "open_duck_mini_v8"
             prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "NewtonMassAPI", "PhysicsArticulationRootAPI", "NewtonArticulationRootAPI"]
         )
         {
-            double[] newton:inertia = [0.00187465401, 0.00188756477, 0.00078908063, 0.00000482585, 0.00047614578, -0.00001816594]
+            double[] newton:inertia = [0.0018746540100000007, 0.0018875647700000002, 0.0007890806300000006, 0.000004825849999999999, 0.00047614578000000033, -0.000018165940000000008]
             uniform bool newton:jointsAddMobility = 1
             bool newton:selfCollisionEnabled = 0
             point3f physics:centerOfMass = (-0.03011, 0.00049, 0.00181)
