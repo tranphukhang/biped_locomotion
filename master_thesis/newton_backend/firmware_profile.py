@@ -1,12 +1,7 @@
-"""Batched Feetech command profile for Newton-native BAM M5.
+"""Batched Feetech position-command profile for Newton-native BAM.
 
-Call step once per physics tick. Native BAM's delay must remain zero.
-Angles are in radians; time is in seconds.
-
-The discrete acceleration/braking profile is adapted from Rhoban/bam v1.2.0
-(bam/feetech/actuator.py, Copyright 2025 Marc Duclusaud & Gregoire Passault,
-Apache-2.0).
-https://github.com/Rhoban/bam/blob/v1.2.0/bam/feetech/actuator.py
+Call step once per physics tick (not once per controller tick).
+Native BAM's delay must be zero. Angles are in rad; times in seconds.
 """
 import math
 
@@ -14,80 +9,63 @@ import torch
 
 from ..baseline.config import BaselineConfig
 
-# Identified STS3215 7.4 V / BAM v1.2.0 M5.
+# Identified STS3215 7.4 V, BAM 1.2.0 M5.
 FIRMWARE_MAX_VELOCITY = 5.1109355980623965  # rad/s
-
-# Read from STS3215 ID 9: reg 41 = 0, reg 85 = 50, reg 86 = 1.
-# The firmware uses 100 encoder counts/s^2 for each acceleration register unit.
-# 50 * 1 * 100 * (2*pi / 4096) = 7.669903939428206 rad/s^2.
-FIRMWARE_MAX_ACCELERATION = 50.0 * 100.0 * (2.0 * math.pi / 4096.0)
 
 
 class FirmwareProfile:
-    """Fixed command delay followed by velocity/acceleration-limited reference."""
+    """Fixed command delay followed by a rate-limited internal target."""
 
     def __init__(self, cfg: BaselineConfig, joint_pos: torch.Tensor):
         if joint_pos.ndim != 2 or not joint_pos.is_floating_point():
             raise ValueError('joint_pos must be a floating (num_envs, num_joints) tensor')
-
-        self.dt = float(cfg.physics_dt)
+        dt = float(cfg.physics_dt)
         delay = float(cfg.actuator_command_delay)
-        if (not math.isfinite(self.dt) or self.dt <= 0.0
-                or not math.isfinite(delay) or delay < 0.0):
+        if not math.isfinite(dt) or dt <= 0 or not math.isfinite(delay) or delay < 0:
             raise ValueError('Invalid timestep or delay')
-
-        self.delay_steps = round(delay / self.dt)
-        if not math.isclose(delay / self.dt, self.delay_steps,
-                            abs_tol=1e-8, rel_tol=0.0):
+        self.delay_steps = round(delay / dt)
+        if not math.isclose(delay / dt, self.delay_steps, abs_tol=1e-8, rel_tol=0):
             raise ValueError('Delay must be an integer number of physics ticks')
-
-        self.max_step = FIRMWARE_MAX_VELOCITY * self.dt
-        self.velocity_step = FIRMWARE_MAX_ACCELERATION * self.dt
-
+        self.max_step = FIRMWARE_MAX_VELOCITY * dt
         self.reference = joint_pos.detach().clone()
-        self.reference_velocity = torch.zeros_like(self.reference)
         self._fifo = self.reference.unsqueeze(0).repeat(self.delay_steps, 1, 1)
+        self._first = torch.ones_like(self.reference[:, :1], dtype=torch.bool)
         self._cursor = 0
 
     @torch.no_grad()
     def reset(self, joint_pos: torch.Tensor, env_ids=None):
-        """Reset selected environments to their measured joint positions.
+        """Reset selected environments using current measured joint positions.
 
-        With env_ids, joint_pos contains the selected rows in matching order.
-        The internal target velocity and all queued commands are reset too.
+        For partial reset, joint_pos contains only the selected rows in env_ids
+        order. For a full reset, pass all rows and omit env_ids.
         """
         ids = slice(None) if env_ids is None else env_ids
         self.reference[ids] = joint_pos
-        self.reference_velocity[ids] = 0.0
-        if self.delay_steps:
-            self._fifo[:, ids, :] = joint_pos.unsqueeze(0)
+        self._fifo[:, ids, :] = joint_pos.unsqueeze(0)
+        self._first[ids] = True
         if env_ids is None:
             self._cursor = 0
 
     @torch.no_grad()
     def step(self, target: torch.Tensor) -> torch.Tensor:
-        """Advance one physics tick and return the internal target buffer."""
+        """Advance one physics tick and return the internal reference buffer.
+
+        target has shape (num_envs, num_joints), on the same device and dtype
+        as joint_pos. Hold the QP-IK target across the physics substeps.
+        The returned tensor is reused; clone it if retaining a history.
+        """
         if target.shape != self.reference.shape:
             raise ValueError('Unexpected joint target shape')
-        if (target.device != self.reference.device
-                or target.dtype != self.reference.dtype):
+        if target.device != self.reference.device or target.dtype != self.reference.dtype:
             raise ValueError('Target device and dtype must match the profile state')
+        if self.delay_steps:
+            delayed = self._fifo[self._cursor]
+        else:
+            delayed = target
 
-        delayed = self._fifo[self._cursor] if self.delay_steps else target
-
-        # Discrete minimum-time acceleration/braking profile (BAM 1.2.0).
-        # Do not clip the position directly, since that would bypass braking.
-        error = delayed - self.reference
-        distance = torch.abs(error) / (self.velocity_step * self.dt)
-        n = torch.floor(torch.sqrt(0.25 + 2.0 * distance) - 0.5)
-        speed = (distance / (n + 1.0) + n / 2.0) * self.velocity_step
-        dq_wanted = (torch.sign(error) * speed).clamp(
-            -FIRMWARE_MAX_VELOCITY, FIRMWARE_MAX_VELOCITY)
-
-        self.reference_velocity.add_(
-            (dq_wanted - self.reference_velocity).clamp(
-                -self.velocity_step, self.velocity_step))
-        self.reference.add_(self.reference_velocity * self.dt)
+        delta = (delayed - self.reference).clamp(-self.max_step, self.max_step)
+        self.reference.add_(delta.masked_fill(self._first, 0.0))
+        self._first.fill_(False)
 
         if self.delay_steps:
             self._fifo[self._cursor].copy_(target)
