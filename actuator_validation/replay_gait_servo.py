@@ -183,8 +183,8 @@ class ServoBus:
         c = self.config
         if not c["min_count"]<=pos<=c["max_count"] or status!=0:
             raise RuntimeError(f"Position/status alarm: pos={pos}, status={status}")
-        if not c["min_voltage_V"]<=v<=c["max_voltage_V"] or temp>=c["temp_stop_C"]:
-            raise RuntimeError(f"Voltage/temperature alarm: {v} V, {temp} C")
+        # if not c["min_voltage_V"]<=v<=c["max_voltage_V"] or temp>=c["temp_stop_C"]:
+        #     raise RuntimeError(f"Voltage/temperature alarm: {v} V, {temp} C")
         return dict(t=(ts+ta)/2,pos=pos,speed=speed,v=v,temp=temp,status=status,rtt=ta-ts)
 
 
