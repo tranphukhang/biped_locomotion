@@ -92,12 +92,17 @@ class BaselineController:
         self.ik.rebase(change, ids)
 
     @torch.no_grad()
+    def gait_update_due(self, target_velocity):
+        """Step-boundary mask for the future policy's gait-parameter action."""
+        return self.planner.scheduler.gait_update_due(target_velocity)
+
+    @torch.no_grad()
     def step(self, target_velocity, proposed_step_ticks=None,
              landing_correction=None, height_correction=None,
              body_position_correction=None, return_prediction=False,
              *, roll_pitch, angular_velocity,
              attitude_kp=None, attitude_kd=None,
-             attitude_residual=None):
+             attitude_residual=None, gait_action=None):
         """Calculate one control tick (50 Hz).
 
         target_velocity: [N, 3] = [vx, vy, wz] in nominal body frame.
@@ -105,7 +110,8 @@ class BaselineController:
         angular_velocity: [N, 3], measured body-frame gyro [rad/s].
         attitude_kp, attitude_kd: optional absolute gain overrides.
         attitude_residual: optional roll/pitch residual [rad].
-        Optional corrections are reserved for future RL experiments.
+        Optional gait_action: normalized [delta_K, delta_H, delta_Nstep, delta_NDSP],
+        latched per environment at a step boundary; config defines its bounds.
         The method does not advance MuJoCo physics.
         All returned references use the frame at the beginning of this tick.
         After a rebase, internal nominal states use the new frame.
@@ -137,7 +143,8 @@ class BaselineController:
             prediction_ticks=self.cfg.lipm_prediction_steps,
             proposed_step_ticks=proposed_step_ticks,
             landing_correction=landing_correction,
-            height_correction=height_correction
+            height_correction=height_correction,
+            gait_action=gait_action
         )
 
         # 3. LIPM-MPC updates the nominal CoM trajectory.

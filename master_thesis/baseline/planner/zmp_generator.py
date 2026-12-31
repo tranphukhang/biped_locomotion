@@ -126,7 +126,7 @@ class ZMPGenerator:
         )
 
         # DSP interpolation; alpha becomes 1 throughout SSP.
-        dsp_ticks = self.cfg.default_dsp_ticks
+        dsp_ticks = phase.get('dsp_ticks', self.cfg.default_dsp_ticks)
         s = (phase['local_tick'].to(self.dtype) / dsp_ticks).clamp(0.0, 1.0)
         alpha = self.smooth(s)
         walking_zmp = self.dsp_start + alpha[:, None] * (

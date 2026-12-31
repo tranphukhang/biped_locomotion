@@ -97,7 +97,11 @@ class TerrainConfig:
 
 @dataclass(frozen=True)
 class RLConfig:
-    baseline: BaselineConfig = field(default_factory=BaselineConfig)
+    # Keep the previously trained RL policy on the old fixed gait contract.
+    # The directional gait-action integration will be implemented separately.
+    baseline: BaselineConfig = field(
+        default_factory=lambda: BaselineConfig(use_directional_gait_profiles=False)
+    )
     reward: RewardConfig = field(default_factory=RewardConfig)
     domain: DomainRandomizationConfig = field(
         default_factory=DomainRandomizationConfig

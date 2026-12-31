@@ -2,6 +2,7 @@ from copy import copy
 import torch
 
 from ..config import BaselineConfig
+from ..gait_parameters import GaitParameterTable, PARAMETER_FIELDS
 from ..reference_frame import FrameTransform
 from ..velocity_command import VelocityCommand
 from .contact_scheduler import ContactScheduler
@@ -20,6 +21,7 @@ class MotionPlanner:
         self.dtype = cfg.dtype
 
         self.scheduler = ContactScheduler(cfg, num_envs)
+        self.gait_parameters = GaitParameterTable(cfg)
         self.footstep = FootstepPlanner(
             cfg, home_feet, num_envs, floor_z
         )
@@ -104,8 +106,15 @@ class MotionPlanner:
 
     def _preview(self, prediction_ticks, max_step_ticks,
                  velocity_preview, target, stop_requested,
-                 stopped_preview, phase, feet):
+                 stopped_preview, phase, feet, future_gait=None):
         """Generate future contact and foot trajectories using copied states."""
+
+        if future_gait is None:
+            nominal = self.gait_parameters.propose(target, phase['gait_id'])
+            hold = (self.cfg.use_directional_gait_profiles & ~stop_requested
+                    & (phase['gait_id'] == nominal['gait_id']))
+            future_gait = {name: torch.where(hold, phase[name], nominal[name])
+                           for name in PARAMETER_FIELDS}
 
         scheduler = self._copy_module(self.scheduler)
         footstep = self._copy_module(self.footstep)
@@ -130,12 +139,13 @@ class MotionPlanner:
 
             scheduler.advance()
             scheduler.update(
-                target, stop_requested, stopped_preview[:, h]
+                target, stop_requested, stopped_preview[:, h],
+                proposed_gait=future_gait
             )
             future_phase = scheduler.current()
 
-            # Future actions are unknown, so use nominal landing poses
-            # and default step timing for steps not yet committed.
+            # Future actions are unknown; use the explicit held/nominal
+            # future parameter proposal without modifying live state.
             future_landing = footstep.update(
                 center, yaw,
                 velocity_preview[:, h:h + max_step_ticks + 1],
@@ -182,7 +192,7 @@ class MotionPlanner:
 
     def update(self, command: VelocityCommand, prediction_ticks: int,
                proposed_step_ticks=None, landing_correction=None,
-               height_correction=None):
+               height_correction=None, gait_action=None):
         """Calculate references for the current control tick."""
         if self._ready:
             raise RuntimeError('Call advance() before updating again')
@@ -194,17 +204,35 @@ class MotionPlanner:
         target = command.target
         stop_requested, stopped = command.stop_signals()
 
-        # 1. Contact phase scheduling.
+        # 1. Propose direction-specific parameters. The scheduler alone
+        # commits all four settings at the beginning of an actual step.
+        if gait_action is not None and proposed_step_ticks is not None:
+            raise ValueError('Use gait_action or legacy absolute step timing, not both')
+        proposal = self.gait_parameters.propose(
+            target, self.scheduler.gait_id, gait_action
+        )
         self.scheduler.update(
-            target, stop_requested, stopped, proposed_step_ticks
+            target, stop_requested, stopped, proposed_step_ticks,
+            proposed_gait=proposal
         )
         phase = self.scheduler.current()
 
-        # Extend the velocity preview far enough to predict the landing
-        # of a step that starts near the end of the MPC horizon.
+        # Future actions are not known. Hold the committed parameters for
+        # repeated steps in the same walking gait. For a known command
+        # change or stop, predict the next gait's nominal parameters.
+        nominal_future = (proposal if gait_action is None else
+                          self.gait_parameters.propose(target, phase['gait_id']))
+        hold = (self.cfg.use_directional_gait_profiles
+                & ~stop_requested & (phase['gait_id'] == nominal_future['gait_id']))
+        future_gait = {
+            name: torch.where(hold, phase[name], nominal_future[name])
+            for name in PARAMETER_FIELDS
+        }
+        # Extend the nominal command preview enough for a step starting near
+        # the end of the fixed MPC horizon, for any batched environment.
         max_step_ticks = max(
-            self.cfg.default_step_ticks,
-            int(phase['step_ticks'].max().item())
+            int(phase['step_ticks'].max().item()),
+            int(future_gait['step_ticks'].max().item())
         )
         velocity_preview = command.preview(
             prediction_ticks + max_step_ticks
@@ -236,7 +264,7 @@ class MotionPlanner:
         # 5. Future references for LIPM-MPC.
         preview = predict_preview(
             self, prediction_ticks, velocity_preview,
-            stop_requested, stopped_preview, phase
+            stop_requested, stopped_preview, phase, future_gait
         )
 
         self.next_center_xy = preview['center_xy_preview'][:, 1].clone()
@@ -246,6 +274,7 @@ class MotionPlanner:
         return {
             # Current contact phase and latched landing.
             'phase': phase,
+            'gait_parameters': {name: phase[name] for name in PARAMETER_FIELDS},
             'landing': landing,
 
             # Current and next foot pose references.

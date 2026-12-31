@@ -1,6 +1,7 @@
 import torch
 
 from ..config import BaselineConfig
+from ..gait_parameters import FALLBACK_GAIT, PARAMETER_FIELDS
 
 
 class ContactScheduler:
@@ -22,6 +23,11 @@ class ContactScheduler:
         self.step_index = self._full(-1)
         self.local_tick = self._full(0)
         self.step_ticks = self._full(cfg.default_step_ticks)
+        self.dsp_ticks = self._full(cfg.default_dsp_ticks)
+        self.gait_id = self._full(FALLBACK_GAIT)
+        self.landing_gain = torch.ones(n, dtype=self.dtype, device=self.device)
+        self.swing_height_target = torch.full_like(self.landing_gain, cfg.swing_height)
+        self.first_swing_height_target = torch.full_like(self.landing_gain, cfg.first_swing_height)
         self.swing = self._full(-1)
         self.closing_remaining = self._full(0)
         self.step_finished = torch.zeros(
@@ -47,12 +53,27 @@ class ContactScheduler:
         self.step_index[ids] = -1
         self.local_tick[ids] = 0
         self.step_ticks[ids] = self.cfg.default_step_ticks
+        self.dsp_ticks[ids] = self.cfg.default_dsp_ticks
+        self.gait_id[ids] = FALLBACK_GAIT
+        self.landing_gain[ids] = 1.
+        self.swing_height_target[ids] = self.cfg.swing_height
+        self.first_swing_height_target[ids] = self.cfg.first_swing_height
         self.swing[ids] = -1
         self.closing_remaining[ids] = 0
         self.step_finished[ids] = False
 
+    def gait_update_due(self, target):
+        """Mask for RL gait action before controller.step(); never true in STAND
+        with zero command or during a stop request."""
+        target = torch.as_tensor(target, device=self.device, dtype=self.dtype)
+        if target.shape != (self.num_envs, 3):
+            raise ValueError("Invalid target shape")
+        return (target != 0.).any(dim=1) & (
+            (self.mode == self.STAND) | (self.local_tick == 0)
+        )
+
     def update(self, target, stop_requested, stopped,
-               proposed_step_ticks=None):
+               proposed_step_ticks=None, proposed_gait=None):
         """Process commands at the beginning of the current tick."""
         target = torch.as_tensor(
             target, device=self.device, dtype=self.dtype
@@ -70,17 +91,32 @@ class ContactScheduler:
         if stop_requested.shape != (n,) or stopped.shape != (n,):
             raise ValueError("Invalid stop signal shape")
 
-        if proposed_step_ticks is None:
-            proposed = self._full(self.cfg.default_step_ticks)
-        else:
-            proposed = torch.as_tensor(
-                proposed_step_ticks, device=self.device,
-                dtype=torch.long
+        # Default path preserves the existing fixed-gait API (including
+        # the separate legacy RL controller, which does not pass proposed_gait).
+        proposed = {
+            "step_ticks": self._full(self.cfg.default_step_ticks),
+            "dsp_ticks": self._full(self.cfg.default_dsp_ticks),
+            "gait_id": self._full(FALLBACK_GAIT),
+            "landing_gain": torch.ones_like(self.landing_gain),
+            "swing_height_target": torch.full_like(self.landing_gain, self.cfg.swing_height),
+            "first_swing_height_target": torch.full_like(self.landing_gain, self.cfg.first_swing_height),
+        }
+        if proposed_gait is not None:
+            if set(proposed_gait) != set(PARAMETER_FIELDS):
+                raise ValueError("Invalid gait proposal fields")
+            for name in PARAMETER_FIELDS:
+                proposed[name] = torch.as_tensor(
+                    proposed_gait[name], dtype=proposed[name].dtype, device=self.device
+                )
+        if proposed_step_ticks is not None:
+            proposed["step_ticks"] = torch.as_tensor(
+                proposed_step_ticks, device=self.device, dtype=torch.long
             )
-            if proposed.shape != (n,):
-                raise ValueError("Invalid step timing shape")
-            if torch.any(proposed <= self.cfg.default_dsp_ticks):
-                raise ValueError("Step must be longer than DSP")
+        if any(v.shape != (n,) for v in proposed.values()):
+            raise ValueError("Invalid gait proposal shape")
+        if torch.any((proposed["dsp_ticks"] < 1) |
+                     (proposed["step_ticks"] <= proposed["dsp_ticks"])):
+            raise ValueError("Step must contain at least one DSP and one SSP tick")
 
         # STAND -> WALK; select the first swing foot.
         start = (self.mode == self.STAND) & ~stop_requested
@@ -118,9 +154,8 @@ class ContactScheduler:
         # Step duration is latched only at a step boundary.
         active = self.mode != self.STAND
         boundary = active & (self.local_tick == 0)
-        self.step_ticks = torch.where(
-            boundary, proposed, self.step_ticks
-        )
+        for name in PARAMETER_FIELDS:
+            setattr(self, name, torch.where(boundary, proposed[name], getattr(self, name)))
 
         # Begin closing steps after the zero-velocity ramp finishes.
         begin_closing = (
@@ -150,7 +185,7 @@ class ContactScheduler:
     def current(self):
         """Return the current contact phase for all environments."""
         active = self.mode != self.STAND
-        dsp_ticks = self.cfg.default_dsp_ticks
+        dsp_ticks = self.dsp_ticks
         dsp = active & (self.local_tick < dsp_ticks)
         ssp = active & ~dsp
 
@@ -173,6 +208,12 @@ class ContactScheduler:
             "step_index": self.step_index.clone(),
             "local_tick": self.local_tick.clone(),
             "step_ticks": self.step_ticks.clone(),
+            "dsp_ticks": self.dsp_ticks.clone(),
+            "ssp_ticks": self.step_ticks - self.dsp_ticks,
+            "gait_id": self.gait_id.clone(),
+            "landing_gain": self.landing_gain.clone(),
+            "swing_height_target": self.swing_height_target.clone(),
+            "first_swing_height_target": self.first_swing_height_target.clone(),
             "dsp": dsp,
             "ssp": ssp,
             "contact": contacts,
@@ -206,7 +247,7 @@ class ContactScheduler:
         self._enter_stand(final_stop)
 
     def preview(self, num_ticks, target, stop_requested,
-                stopped_preview, proposed_step_ticks=None):
+                stopped_preview, proposed_step_ticks=None, proposed_gait=None):
         """Predict k...k+H without modifying the committed state."""
         if num_ticks < 0:
             raise ValueError("num_ticks must be nonnegative")
@@ -218,7 +259,7 @@ class ContactScheduler:
 
         sim = ContactScheduler(self.cfg, self.num_envs)
         for name in (
-            "mode", "step_index", "local_tick", "step_ticks",
+            "mode", "step_index", "local_tick", *PARAMETER_FIELDS,
             "swing", "closing_remaining", "step_finished"
         ):
             setattr(sim, name, getattr(self, name).clone())
@@ -228,7 +269,7 @@ class ContactScheduler:
             sim.advance()
             sim.update(
                 target, stop_requested, stopped_preview[:, h],
-                proposed_step_ticks
+                proposed_step_ticks, proposed_gait
             )
             frames.append(sim.current())
 

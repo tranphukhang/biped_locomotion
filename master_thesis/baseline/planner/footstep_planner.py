@@ -163,7 +163,7 @@ class FootstepPlanner:
 
     def predict_landing(self, center_xy, yaw, velocity_preview,
                         step_ticks, swing, correction=None,
-                        closing_step=None):
+                        closing_step=None, landing_gain=None):
         """Pure calculation, does not modify the committed plan."""
         N = self.num_envs
         swing = torch.as_tensor(
@@ -174,6 +174,7 @@ class FootstepPlanner:
         if torch.any((swing < -1) | (swing > 1)):
             raise ValueError('Invalid swing foot index')
 
+        center_xy = torch.as_tensor(center_xy, device=self.device, dtype=self.dtype)
         center_end, yaw_end = self.integrate_command(
             center_xy, yaw, velocity_preview, step_ticks
         )
@@ -182,7 +183,15 @@ class FootstepPlanner:
         ids = torch.arange(N, device=self.device)
         offsets = self.home_offsets_xy[ids, swing.clamp(0, 1)]
 
-        p_xy_nom = center_end + self.rotate_xy(offsets, yaw_end)
+        # K changes only the nominal landing displacement, not command
+        # integration, the center trajectory, or the velocity reference.
+        gain = (torch.ones(N, dtype=self.dtype, device=self.device)
+                if landing_gain is None else torch.as_tensor(
+                    landing_gain, dtype=self.dtype, device=self.device))
+        if gain.shape != (N,):
+            raise ValueError('Invalid landing gain shape')
+        p_xy_nom = (center_end + (gain[:, None] - 1.0) * (center_end - center_xy)
+                    + self.rotate_xy(offsets, yaw_end))
         z = torch.full(
             (N, 1), self.floor_z,
             device=self.device, dtype=self.dtype
@@ -241,7 +250,8 @@ class FootstepPlanner:
             center_xy, yaw, velocity_preview,
             phase['step_ticks'], phase['swing'],
             correction=correction,
-            closing_step=phase['closing_step']
+            closing_step=phase['closing_step'],
+            landing_gain=phase.get('landing_gain')
         )
 
         # Keep the target fixed for the complete DSP / SSP.

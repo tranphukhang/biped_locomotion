@@ -26,6 +26,27 @@ class BaselineConfig:
     first_swing_height: float = 0.012
     swing_height: float = 0.0075
 
+    # Direction-specific nominal parameters: (K, H [m], Nstep, NDSP).
+    # Order: forward, backward, side-left, side-right, yaw-left, yaw-right.
+    # The old default timing/height above remains the fixed-gait fallback.
+    use_directional_gait_profiles: bool = True
+    gait_profiles: tuple = (
+        (2.0, 0.0100, 11, 3),
+        (2.0, 0.0125, 12, 4),
+        (1.5, 0.0125, 12, 4),
+        (1.5, 0.0100, 10, 3),
+        (1.0, 0.0125, 11, 3),
+        (1.0, 0.0100, 11, 3),
+    )
+
+    # Per-direction correction bounds: ((min_dK,max_dK), (min_dH,max_dH),
+    # (min_dNstep,max_dNstep), (min_dNDSP,max_dNDSP)).
+    # Leave at zero until physical/closed-loop admissible ranges are tested.
+    gait_delta_bounds: tuple = (((0., 0.), (0., 0.), (0, 0), (0, 0)),) * 6
+    # Optional explicit allowed ABSOLUTE (Nstep, NDSP) pairs per direction.
+    # Empty tuple for a direction allows all structurally valid pairs in bounds.
+    gait_allowed_timing_pairs: tuple = ((),) * 6
+
     # LIPM-MPC parameters
     gravity: float = 9.81                 # [m/s^2]
     lipm_com_height: float = 0.2    # [m], settled V8 home CoM height

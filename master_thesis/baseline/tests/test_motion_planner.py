@@ -8,6 +8,7 @@
 # python -m master_thesis.baseline.tests.test_motion_planner --no-plot
 
 import argparse
+from dataclasses import replace
 import torch
 
 from ..config import BaselineConfig
@@ -366,7 +367,7 @@ def main():
     cfg = BaselineConfig()
     records, start_tick, stop_tick = test_six_gaits(cfg)
     test_preview(records, start_tick, stop_tick, cfg)
-    test_variable_timing_and_corrections(cfg)
+    test_variable_timing_and_corrections(replace(cfg, use_directional_gait_profiles=False))
     test_partial_reset(cfg)
     print('ALL MOTION PLANNER TESTS PASSED')
 

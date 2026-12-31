@@ -1,4 +1,5 @@
 import torch
+from ..gait_parameters import PARAMETER_FIELDS
 
 
 def _smooth(s):
@@ -24,10 +25,10 @@ def nominal_pose_preview(planner, velocity_preview):
     )
 
 
-def contact_phase_preview(planner, H, phase, stop_requested, stopped_preview):
+def contact_phase_preview(planner, H, phase, stop_requested, stopped_preview, future_gait):
     """Predict phases directly from step boundaries, not a loop over ticks."""
     cfg = planner.cfg
-    S, D = cfg.default_step_ticks, cfg.default_dsp_ticks
+    S = future_gait['step_ticks']
     times = torch.arange(H + 1, device=planner.device)[None, :]
 
     active0 = phase['mode'] != planner.scheduler.STAND
@@ -51,35 +52,39 @@ def contact_phase_preview(planner, H, phase, stop_requested, stopped_preview):
 
     # Relative step number and phase time.
     after = times - remaining[:, None]
-    step_offset = torch.where(after >= 0, 1 + after.clamp_min(0) // S,
+    step_offset = torch.where(after >= 0, 1 + after.clamp_min(0) // S[:, None],
                               torch.zeros_like(after))
-    local = torch.where(after >= 0, after.clamp_min(0) % S,
+    local = torch.where(after >= 0, after.clamp_min(0) % S[:, None],
                         phase['local_tick'][:, None] + times)
     active = active0[:, None] & (times < stop_at[:, None])
 
-    # Future uncommitted steps use the default duration.
-    duration = torch.where(step_offset == 0, phase['step_ticks'][:, None], S)
-    # Standing keeps the duration of the previous step.
-    stand_duration = torch.where(
-        ~active0 | (already_closing & (closing_remaining == 1)),
-        phase['step_ticks'], torch.full_like(remaining, S)
-    )
-    duration = torch.where(active, duration, stand_duration[:, None])
     nominal_swing = (phase['swing'].clamp(0, 1)[:, None] + step_offset) % 2
     local = torch.where(active, local, torch.zeros_like(local))
     swing = torch.where(active, nominal_swing, -torch.ones_like(nominal_swing))
     stance = torch.where(active, 1 - nominal_swing, -torch.ones_like(nominal_swing))
+    # Keep the latched parameter fields of the actual current step; use the
+    # explicit future proposal for later steps and retain the last upon stand.
+    fields = {}
+    keep_current_stand = ~active0 | (already_closing & (closing_remaining == 1))
+    for name in PARAMETER_FIELDS:
+        now, future = phase[name], future_gait[name]
+        standing = torch.where(keep_current_stand, now, future)
+        values = torch.where(step_offset == 0, now[:, None], future[:, None])
+        fields[name] = torch.where(active, values, standing[:, None])
+    D = fields['dsp_ticks']
+    duration = fields['step_ticks']
     dsp = active & (local < D)
     ssp = active & ~dsp
     contact = torch.stack([~ssp | (swing != 0), ~ssp | (swing != 1)], dim=-1)
     closing = active & (times >= close_start[:, None]) & stop_requested[:, None]
-    finished = active0[:, None] & (after >= 0) & ((after % S) == 0) & (times <= stop_at[:, None])
+    finished = active0[:, None] & (after >= 0) & ((after % S[:, None]) == 0) & (times <= stop_at[:, None])
 
     result = {
         'mode': torch.where(active, phase['mode'][:, None], planner.scheduler.STAND),
         'step_index': torch.where(active, phase['step_index'][:, None] + step_offset, -1),
         'local_tick': local,
-        'step_ticks': duration,
+        **fields,
+        'ssp_ticks': duration - D,
         'dsp': dsp,
         'ssp': ssp,
         'contact': contact,
@@ -98,10 +103,10 @@ def contact_phase_preview(planner, H, phase, stop_requested, stopped_preview):
 
 def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
                           nominal_swing, active, remaining, stop_at,
-                          center_full, yaw_full):
+                          center_full, yaw_full, future_gait):
     """Commit only planned landings at step boundaries; no swing interpolation."""
     cfg = planner.cfg
-    S, D, B = (cfg.default_step_ticks, cfg.default_dsp_ticks, cfg.zmp_stop_blend_ticks)
+    S, B = future_gait['step_ticks'], cfg.zmp_stop_blend_ticks
     N = planner.num_envs
     ids = torch.arange(N, device=planner.device)
     times = torch.arange(H+1, device=planner.device)[None, :]
@@ -116,7 +121,8 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
     old_swing = current_swing
     # Each contact-site XY is already the ZMP anchor.
     step_anchors = [feet_xy]
-    future_steps = (H + S - 1) // S
+    min_S = int(S.min().item())
+    future_steps = (H + min_S - 1) // min_S
 
     for j in range(1, future_steps + 1):
         # Complete the preceding step at its boundary.
@@ -126,13 +132,17 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
         feet_xy = torch.where(mask[..., None], land_xy[:, None, :], feet_xy)
         step_anchors.append(feet_xy)
 
-        # Future landing pose from the integral at the next touchdown.
-        # All future RL actions are zero, just like the original preview.
+        # Predict landing-only gain using the same nominal center integral.
+        # The earlier committed touchdown remains unchanged.
         old_swing = (current_swing + j) % 2
         end = (start + S).clamp(max=max_index)
         land_yaw = yaw_full[ids, end]
         home_offset = planner.footstep.home_offsets_xy[ids, old_swing]
-        land_xy = center_full[ids, end] + planner.footstep.rotate_xy(home_offset, land_yaw)
+        center_begin = center_full[ids, start.clamp(max=max_index)]
+        center_end = center_full[ids, end]
+        gain = future_gait['landing_gain']
+        land_xy = (center_end + (gain[:, None] - 1.) * (center_end - center_begin)
+                   + planner.footstep.rotate_xy(home_offset, land_yaw))
 
     # Get both contact anchors for every predicted tick.
     by_step = torch.stack(step_anchors, dim=1)
@@ -149,7 +159,7 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
     dsp_from = torch.where(
         (step_offset == 0)[..., None], planner.zmp.dsp_start[:, None, :], swing_anchor
     )
-    alpha = _smooth(phase_preview['local_tick'].to(planner.dtype) / D)
+    alpha = _smooth(phase_preview['local_tick'].to(planner.dtype) / phase_preview['dsp_ticks'])
     walking = dsp_from + alpha[..., None] * (stance_anchor - dsp_from)
 
     # At final touchdown, blend from the last stance anchor to the midpoint.
@@ -169,15 +179,15 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
 
 
 def predict_preview(planner, H, velocity_preview, stop_requested,
-                    stopped_preview, phase):
+                    stopped_preview, phase, future_gait):
     """Read-only vectorized planning preview, k through k+H."""
     center_full, yaw_full = nominal_pose_preview(planner, velocity_preview)
     phases, step_offset, nominal_swing, active, remaining, stop_at = contact_phase_preview(
-        planner, H, phase, stop_requested, stopped_preview
+        planner, H, phase, stop_requested, stopped_preview, future_gait
     )
     zmp = zmp_reference_preview(
         planner, H, phase, phases, step_offset, nominal_swing, active,
-        remaining, stop_at, center_full, yaw_full
+        remaining, stop_at, center_full, yaw_full, future_gait
     )
     yaw = yaw_full[:, :H+1]
     vxy = planner.footstep.rotate_xy(velocity_preview[:, :H+1, :2], yaw)

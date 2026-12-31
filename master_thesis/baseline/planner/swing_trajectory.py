@@ -152,8 +152,8 @@ class SwingTrajectory:
 
         nominal_height = torch.where(
             phase['step_index'] == 0,
-            torch.full_like(self.height, self.cfg.first_swing_height),
-            torch.full_like(self.height, self.cfg.swing_height)
+            phase.get('first_swing_height_target', torch.full_like(self.height, self.cfg.first_swing_height)),
+            phase.get('swing_height_target', torch.full_like(self.height, self.cfg.swing_height))
         )
 
         if height_correction is None:
@@ -203,7 +203,7 @@ class SwingTrajectory:
         if offset_ticks not in (0, 1):
             raise ValueError('offset_ticks must be 0 or 1')
 
-        dsp_ticks = self.cfg.default_dsp_ticks
+        dsp_ticks = phase.get('dsp_ticks', self.cfg.default_dsp_ticks)
         ssp_ticks = phase['step_ticks'] - dsp_ticks
 
         tick = phase['local_tick'] + offset_ticks
