@@ -1,14 +1,17 @@
-"""Step 2: match one STS3215 to the rate-only Newton/BAM M5 baseline.
+# Run from biped_locomotion root, one unloaded servo connected at a time:
+# python -E actuator_validation/read_servo_config.py
+# python -E actuator_validation/configure_servo_m5.py
+# After switching the power OFF then ON, verify configuration without writing:
+# python -E actuator_validation/configure_servo_m5.py --verify-only
+# IDs 5,10 (ankles): Kp=16. Other IDs 1..10: Kp=32. All: Kd=Ki=0.
+# Spare IDs 11..14: explicitly specify --kp 16 or --kp 32.
+"""Step 2: configure one STS3215 to match the existing Newton/BAM M5.
 
-Run from biped_locomotion (one unloaded servo attached):
-    python -E actuator_validation/configure_servo_m5.py
-After a power cycle, verify without writing:
-    python -E actuator_validation/configure_servo_m5.py --verify-only
-
-Reuses the read-only register map from Step 1. Unlock (55=0), write
-85=0 then 41=0, and relock (55=1). Never changes voltage, current,
-thermal, torque, position limits, velocity or acceleration multiplier.
-Persistence was verified on firmware 3.10, servo ID 9; verify each servo.
+Checks firmware compatibility and torque OFF before writing. The *target*
+gain and command-profile registers do NOT need to match before configuration.
+Only mismatched intended registers are written, read back, and verified.
+Never modifies ID, limits/protections, voltage, operating mode, velocity limit,
+or acceleration multiplier. No motion commands or torque-enable commands.
 """
 import argparse
 import json
@@ -19,175 +22,165 @@ from time import sleep
 
 from read_servo_config import REGISTERS, derived_values, ROOT, DEFAULT_SDK
 
+# Compatible firmware conditions, not gains that configuration is meant to change.
+INVARIANTS = {
+    "firmware_major": 3, "firmware_minor": 10, "mode": 0,
+    "angle_resolution": 1, "speed_unit_coefficient": 50,
+    "maximum_velocity": 68, "status": 0, "torque_enable": 0,
+}
+WRITABLE = {"eeprom_lock", "kp", "kd", "ki", "maximum_acceleration",
+            "acceleration", "goal_speed"}
+LIVE = {"goal_position", "present_position", "present_speed", "present_voltage",
+        "temperature", "status", "moving", "present_current", "torque_enable"}
+
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", default="COM3")
-    parser.add_argument("--baudrate", type=int, default=1000000)
-    parser.add_argument("--sdk", type=Path, default=DEFAULT_SDK)
-    parser.add_argument("--verify-only", action="store_true",
-                        help="Read and verify only; useful after a power cycle.")
-    args = parser.parse_args()
-    if not (args.sdk / "scservo_sdk").is_dir():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--port",default="COM3")
+    p.add_argument("--baudrate",type=int,default=1000000)
+    p.add_argument("--sdk",type=Path,default=DEFAULT_SDK)
+    p.add_argument("--kp",type=int,choices=(16,32),default=None,
+                   help="Explicit gain for spare servo IDs 11..14 only")
+    p.add_argument("--verify-only",action="store_true",
+                   help="Verify readback without sending any write")
+    args=p.parse_args()
+    if not (args.sdk/"scservo_sdk").is_dir():
         raise FileNotFoundError(f"SDK folder not found: {args.sdk}")
-    sys.path.insert(0, str(args.sdk))
-    from scservo_sdk import PortHandler, sms_sts, COMM_SUCCESS
+    sys.path.insert(0,str(args.sdk))
+    from scservo_sdk import PortHandler,sms_sts,COMM_SUCCESS
 
-    port = PortHandler(args.port)
-    packet = sms_sts(port)
-    if not port.openPort():
-        raise RuntimeError(f"Cannot open {args.port}")
-
+    port=PortHandler(args.port); packet=sms_sts(port)
+    if not port.openPort(): raise RuntimeError(f"Cannot open {args.port}")
     try:
-        if not port.setBaudRate(args.baudrate):
-            raise RuntimeError("Cannot set baudrate")
-
-        found = []
-        for sid in range(1, 15):
-            model, result, error = packet.ping(sid)
-            if result == COMM_SUCCESS:
-                found.append((sid, model, error))
+        if not port.setBaudRate(args.baudrate): raise RuntimeError("Cannot set baudrate")
+        found=[]
+        for sid in range(1,15):
+            model,result,error=packet.ping(sid)
+            if result==COMM_SUCCESS:
+                found.append((sid,int(model),int(error)))
                 print(f"ID {sid}: model={model}, status_error={error}")
-        if len(found) != 1:
-            raise RuntimeError(f"Connect exactly one servo. Found: {found}")
-        sid, model, ping_error = found[0]
-        if model != 777 or ping_error:
+        if len(found)!=1: raise RuntimeError(f"Connect exactly ONE servo. Found: {found}")
+        sid,model,ping_error=found[0]
+        if model!=777 or ping_error:
             raise RuntimeError(f"Unexpected model/status: {model}, {ping_error}")
 
+        if sid<=10:
+            kp=16 if sid in (5,10) else 32
+            if args.kp is not None and args.kp!=kp:
+                raise RuntimeError(f"ID {sid} requires Kp={kp} for current joint mapping.")
+        else:
+            if args.kp is None:
+                raise RuntimeError("Spare ID 11..14: specify --kp 16 or --kp 32.")
+            kp=args.kp
+        target={"kp":kp,"kd":0,"ki":0,"maximum_acceleration":0,"acceleration":0,"goal_speed":0}
+
         def read_register(name):
-            addr, size = REGISTERS[name]
-            fn = packet.read1ByteTxRx if size == 1 else packet.read2ByteTxRx
+            addr,size=REGISTERS[name]
+            fn=packet.read1ByteTxRx if size==1 else packet.read2ByteTxRx
             for _ in range(3):
-                value, result, error = fn(sid, addr)
-                if result == COMM_SUCCESS and error == 0:
-                    return {"address": addr, "size": size,
-                            "raw": int(value), "comm_result": int(result),
-                            "error": int(error)}
-                sleep(0.02)
+                value,result,error=fn(sid,addr)
+                if result==COMM_SUCCESS and error==0:
+                    return {"address":addr,"size":size,"raw":int(value),
+                            "comm_result":int(result),"error":int(error)}
+                sleep(.02)
             raise RuntimeError(f"Read {name} ({addr}) failed: comm={result}, error={error}")
 
         def read_all():
-            return {name: read_register(name) for name in REGISTERS}
+            return {name:read_register(name) for name in REGISTERS}
 
-        def get(regs, name):
-            return regs[name]["raw"]
+        def raw(regs,name): return regs[name]["raw"]
 
-        def write_checked(name, value):
-            addr, size = REGISTERS[name]
-            if name not in ("eeprom_lock", "maximum_acceleration", "acceleration") or size != 1:
-                raise RuntimeError("Unexpected write address")
-            result, error = packet.write1ByteTxRx(sid, addr, value)
-            sleep(0.10)
-            if result != COMM_SUCCESS or error:
+        def write_checked(name,value):
+            if name not in WRITABLE: raise RuntimeError(f"Disallowed write: {name}")
+            addr,size=REGISTERS[name]
+            fn=packet.write1ByteTxRx if size==1 else packet.write2ByteTxRx
+            result,error=fn(sid,addr,int(value))
+            sleep(.10)
+            if result!=COMM_SUCCESS or error:
                 raise RuntimeError(f"Write {name} failed: comm={result}, error={error}")
-            actual = read_register(name)["raw"]
-            if actual != value:
-                raise RuntimeError(f"Readback {name}: requested {value}, got {actual}")
-            print(f"{name} [{addr}]: {actual} (verified)")
+            readback=raw({name:read_register(name)},name)
+            if readback!=value:
+                raise RuntimeError(f"Readback {name}: expected {value}, got {readback}")
+            print(f"{name} [{addr}] = {readback} (verified)")
 
-        before = read_all()  # internal guard only; no before JSON is saved
-        old = {name: get(before, name) for name in before}
-        expected = {"firmware_major": 3, "firmware_minor": 10,
-                    "mode": 0, "angle_resolution": 1, "kd": 0, "ki": 0,
-                    "speed_unit_coefficient": 50, "maximum_velocity": 68,
-                    "goal_speed": 0, "status": 0, "eeprom_lock": 1}
-        mismatch = {name: (old[name], wanted) for name, wanted in expected.items()
-                    if old[name] != wanted}
-        if old["kp"] not in (16, 32):
-            mismatch["kp"] = (old["kp"], "16 or 32")
-        if old["phase"] & 0x0C != 0x0C:
-            mismatch["phase"] = (old["phase"], "bits 2 and 3 set")
-        if not args.verify_only and old["torque_enable"] != 0:
-            mismatch["torque_enable"] = (old["torque_enable"], 0)
+        before=read_all()
+        old={n:raw(before,n) for n in REGISTERS}
+        mismatch={n:(old[n],v) for n,v in INVARIANTS.items() if old[n]!=v}
+        if old["id"]!=sid:mismatch["id"]=(old["id"],sid)
+        if old["phase"]&0x0C!=0x0C:mismatch["phase"]=(old["phase"],"bits 2 and 3 set")
+        if old["eeprom_lock"] not in (0,1):mismatch["eeprom_lock"]=(old["eeprom_lock"],"0 or 1")
+        # Initial gain/profile mismatches are intentionally NOT in this guard.
         if mismatch:
-            raise RuntimeError(f"Servo does not match Step 1/M5 condition: {mismatch}")
+            raise RuntimeError(f"Firmware/operating state incompatible; no writes: {mismatch}")
 
-        print(f"Current ID {sid}: reg41={old['acceleration']}, "
-              f"reg85={old['maximum_acceleration']}, reg86={old['acceleration_multiplier']}")
-        print("Kp =", old["kp"], "| Goal speed =", old["goal_speed"])
+        print(f"ID {sid} | target Kp={kp}, Kd=0, Ki=0, rate-only profile")
+        changes={n:(old[n],v) for n,v in target.items() if old[n]!=v}
+        for n,v in target.items():
+            print(f"{n:22s}: {old[n]} -> {v}" if n in changes else f"{n:22s}: {v} (already correct)")
+        print(f"EEPROM lock: {old['eeprom_lock']}; torque: OFF")
 
-        if not args.verify_only:
-            # Verified on firmware 3.10, ID 9:
-            # unlock -> 85=0 -> 41=0 -> relock.
-            modified = False
+        if not args.verify_only and (changes or old["eeprom_lock"]!=1):
+            attempted=[]
+            problem=None
             try:
-                write_checked("eeprom_lock", 0)
-                modified = True
-                write_checked("maximum_acceleration", 0)
-                write_checked("acceleration", 0)
-                if read_register("maximum_acceleration")["raw"] != 0:
-                    raise RuntimeError("Maximum acceleration did not read back as zero.")
-                if read_register("acceleration")["raw"] != 0:
-                    raise RuntimeError("Acceleration did not read back as zero.")
-            except Exception:
-                if modified:
-                    print("Configuration failed; restoring the original profile.")
-                    try:
-                        write_checked("maximum_acceleration", old["maximum_acceleration"])
-                        write_checked("acceleration", old["acceleration"])
-                        print("Original profile restored and verified.")
+                if old["eeprom_lock"]==1:
+                    write_checked("eeprom_lock",0)
+                # Write only actual differences; reg85 before reg41.
+                for n,v in target.items():
+                    if n not in changes:continue
+                    attempted.append(n)  # write could have succeeded despite failed ACK
+                    write_checked(n,v)
+                for n,v in target.items():
+                    if read_register(n)["raw"]!=v:
+                        raise RuntimeError(f"Final register mismatch: {n}")
+            except BaseException as e:
+                problem=e
+                print("Configuration interrupted/failed. Attempting to restore changed registers.")
+                for n in reversed(attempted):
+                    try:write_checked(n,old[n])
                     except Exception as restore_error:
-                        print(f"RESTORE NOT VERIFIED: {restore_error}")
-                raise
+                        print(f"RESTORE NOT VERIFIED {n}: {restore_error}")
             finally:
-                # Relock even if unlocking or a later write reports failure.
-                write_checked("eeprom_lock", 1)
+                # Always attempt to re-lock after any configuration transaction.
+                try:write_checked("eeprom_lock",1)
+                except Exception as lock_error:
+                    print(f"EEPROM LOCK NOT VERIFIED: {lock_error}")
+                    if problem is None:problem=lock_error
+            if problem is not None:raise problem
 
-            after = read_all()
-            live = {"torque_enable", "goal_position", "present_position",
-                    "present_speed", "present_voltage", "temperature",
-                    "status", "moving", "present_current"}
-            protected = set(REGISTERS) - live - {"acceleration", "maximum_acceleration"}
-            changed_unexpected = {name: (old[name], get(after, name))
-                                  for name in protected
-                                  if old[name] != get(after, name)}
-            if changed_unexpected:
-                raise RuntimeError(f"Unexpected changes: {changed_unexpected}")
-            if get(after, "torque_enable") != 0 or get(after, "status") != 0:
-                raise RuntimeError("Servo torque/status changed unexpectedly.")
-            if get(after, "maximum_acceleration") != 0 or get(after, "acceleration") != 0:
-                raise RuntimeError("Acceleration settings did not read back as zero.")
-        else:
-            after = before
-
-        derived = derived_values(after)
-        matched = (get(after, "acceleration") == 0
-                   and get(after, "maximum_acceleration") == 0
-                   and get(after, "eeprom_lock") == 1
-                   and derived["profile_enabled_bam_interpretation"] is False)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        report = {
-            "timestamp": timestamp,
-            "step": 2,
-            "port": args.port,
-            "baudrate": args.baudrate,
-            "servo_id": sid,
-            "model_number": model,
-            "ping_error": ping_error,
-            "read_only": args.verify_only,
-            "all_reads_ok": True,
-            "profile_match": matched,
-            "registers": after,
-            "derived": derived,
-            "note": "Acceleration profile disabled; EEPROM locked; velocity limit preserved."
-                    if matched else "Acceleration profile is not disabled.",
+        after=read_all() if not args.verify_only else before
+        final={n:raw(after,n) for n in REGISTERS}
+        expected={**INVARIANTS,**target,"id":sid,"eeprom_lock":1}
+        wrong={n:(final[n],v) for n,v in expected.items() if final[n]!=v}
+        if final["phase"]&0x0C!=0x0C:wrong["phase"]=(final["phase"],"bits 2 and 3 set")
+        # Only the listed targets and EEPROM lock are allowed to change.
+        protected=set(REGISTERS)-LIVE-set(target)-{"eeprom_lock"}
+        unexpected={n:(old[n],final[n]) for n in protected if old[n]!=final[n]}
+        derived=derived_values(after)
+        matched=not wrong and not unexpected and derived["profile_enabled_bam_interpretation"] is False
+        timestamp=datetime.now().strftime("%Y%m%d_%H%M%S")
+        report={
+            "timestamp":timestamp,"step":2,"port":args.port,"baudrate":args.baudrate,
+            "servo_id":sid,"model_number":model,"ping_error":ping_error,
+            "read_only":args.verify_only,"all_reads_ok":True,
+            "profile_match":matched,"expected_targets":target,
+            "requested_changes":changes,"mismatch":wrong,"unexpected_changes":unexpected,
+            "registers":after,"derived":derived,
+            "note":"M5 gains and rate-only command profile; no protection changes.",
         }
-        out = ROOT / "data"
-        out.mkdir(parents=True, exist_ok=True)
-        suffix = "verified" if args.verify_only else "configured"
-        save = out / f"servo_{sid:02d}_m5_{suffix}_{timestamp}.json"
-        save.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(json.dumps(derived, indent=2))
+        out=ROOT/"data";out.mkdir(parents=True,exist_ok=True)
+        suffix="verified" if args.verify_only else "configured"
+        save=out/f"servo_{sid:02d}_m5_{suffix}_{timestamp}.json"
+        save.write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
         print(f"Saved: {save}")
         if not matched:
-            raise SystemExit("FAIL: profile not disabled. Recheck after power cycle or run configuration again.")
-        print("PASS: M5 rate-only profile register configuration")
+            raise RuntimeError(f"FAIL: configuration readback mismatch: {wrong}; protected changes: {unexpected}")
+        print(f"PASS ID {sid}: Kp={kp}, Kd=0, Ki=0, reg85=0, reg41=0, goal_speed=0, EEPROM locked.")
         if not args.verify_only:
             print("Next: power-cycle servo, then run the same script with --verify-only.")
-
     finally:
         port.closePort()
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
