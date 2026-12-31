@@ -2,12 +2,11 @@
 Run at biped_locomotion root:
     python -E actuator_validation/replay_newton.py
 No hardware access; no changes to the robot baseline or installed libraries.
-The drive is Isaac Lab's native DriveBam. Only the firmware command profile
-and experimental arrival times are applied outside it.
-
-Acceleration profile adapted from Rhoban/bam v1.2.0, bam/feetech/actuator.py
-(Copyright 2025 Marc Duclusaud & Gregoire Passault, Apache-2.0).
-https://github.com/Rhoban/bam/blob/v1.2.0/bam/feetech/actuator.py
+The drive is Isaac Lab's native DriveBam. The external command profile
+keeps only the identified velocity limit and experimental arrival times.
+This replay accepts Step 3 recordings with register 41=0 and 85=0.
+The acceleration profile is disabled, matching the configured real servo.
+Model parameters are not re-identified.
 """
 import argparse
 import csv
@@ -58,6 +57,8 @@ def load_cases(suite, delay_mode, delay_ms):
             raise ValueError(f"Incomplete/non-unloaded case: {mf}")
         if m["kd"] != 0 or m["ki"] != 0 or m.get("mode", 0) != 0:
             raise ValueError(f"Firmware configuration mismatch: {mf}")
+        if m.get("angle_resolution",1) != 1 or m.get("speed_unit_coefficient",50) != 50 or m.get("maximum_velocity") != 68:
+            raise ValueError(f"Unexpected encoder/velocity configuration: {mf}")
         if m.get("bam_version") != "1.2.0":
             raise ValueError(f"Expected BAM 1.2.0 data: {mf}")
         p = mf.name.removesuffix("_config.json")
@@ -98,8 +99,10 @@ def load_cases(suite, delay_mode, delay_ms):
         mult = float(m["acceleration_multiplier"])
         units = mult*amax if a == 0 else min(a, amax) if amax > 0 else a
         acc = units*100*RAD
-        if not math.isfinite(acc) or acc <= 0:
-            raise ValueError(f"Invalid acceleration profile: {p}")
+        if not math.isfinite(acc) or a != 0 or amax != 0 or acc != 0:
+            raise ValueError(f"Expected disabled acceleration profile (41=0 and 85=0): {p}")
+        if m.get("firmware_profile", "rate_only") != "rate_only":
+            raise ValueError(f"Expected rate-only firmware profile: {p}")
         key = (int(m["kp"]), m["trajectory"])
         if key in cases:
             raise ValueError(f"Duplicate case: {key}")
@@ -127,42 +130,22 @@ def build_schedule(cases, profiles, voltage):
     volts = np.column_stack(volts)
     q0 = np.array([c.f["q_rad"][0] for c, _ in runs])
     dq0 = np.array([c.f["speed_raw"][0]*RAD for c, _ in runs])
-    accel = np.array([c.acc for c, _ in runs])
-    use_acc = np.array([p == "accel" for _, p in runs])
-    # External firmware profile: reference is initialized to measured position.
-    # The repo rate-only profile holds the first tick; BAM's accel version
-    # advances on the first nominal physics step (MujocoController.update).
+    # External firmware profile, identical to the restored rate-only baseline.
+    # No acceleration limiter and no second delay in the native drive.
     refs = np.empty_like(targets)
     qref = q0.copy()
-    dqref = np.zeros_like(qref)
     for k, target in enumerate(targets):
-        rate = qref + np.clip(target - qref, -VMAX*DT, VMAX*DT)
-        if k == 0:
-            rate = qref.copy()
-        # Discrete minimum-time braking profile, as in BAM v1.2.0.
-        error = target - qref
-        dv = accel * DT
-        distance = np.abs(error)/(dv*DT)
-        steps = np.floor(np.sqrt(0.25 + 2*distance) - 0.5)
-        speed = (distance/(steps+1.0)+steps/2.0)*dv
-        wanted = np.clip(np.sign(error)*speed, -VMAX, VMAX)
-        new_dq = dqref + np.clip(wanted-dqref, -dv, dv)
-        new_q = qref + new_dq*DT
-        qref = np.where(use_acc, new_q, rate)
-        dqref = np.where(use_acc, new_dq, (rate-refs[k-1])/DT if k else 0.0)
+        if k != 0:
+            qref = qref + np.clip(target - qref, -VMAX*DT, VMAX*DT)
         refs[k] = qref
     if not np.isfinite(refs).all():
         raise RuntimeError("Non-finite profile")
     refvel = np.diff(np.vstack([q0, refs]),axis=0)/DT
     if np.max(np.abs(refvel)) > VMAX+1e-7:
         raise RuntimeError("Reference velocity bound violated")
-    refacc = np.diff(np.vstack([np.zeros_like(q0), refvel]),axis=0)/DT
-    if np.any(use_acc) and np.any(np.abs(refacc[:,use_acc]) > accel[use_acc]+1e-6):
-        raise RuntimeError("Reference acceleration bound violated")
     print(f"Prepared {len(runs)} independent runs, {n} physics steps", flush=True)
-    print(f"Profile max reference velocity = {np.max(np.abs(refvel)):.6f} rad/s", flush=True)
-    if use_acc.any():
-        print(f"Accel profile max acceleration = {np.max(np.abs(refacc[:,use_acc])):.6f} rad/s^2", flush=True)
+    print(f"Rate-only profile max reference velocity = {np.max(np.abs(refvel)):.6f} rad/s", flush=True)
+    print("Acceleration profile: DISABLED", flush=True)
     return runs, t, refs, volts, q0, dq0
 
 
@@ -377,7 +360,7 @@ def write_results(out,args,runs,t,refs,volts,Q,D,M,V):
                     delay_mode=args.delay_mode,
                     applied_delay_median_ms=float(np.median(c.arrival-c.c["t_s"])*1000),
                     applied_delay_p95_ms=float(np.percentile(c.arrival-c.c["t_s"],95)*1000),
-                    physics_dt_s=DT,profile_acceleration_rad_s2=c.acc if p=="accel" else None,
+                    physics_dt_s=DT,profile_acceleration_rad_s2=0.0,
                     identified_max_velocity_rad_s=VMAX,identified_armature_kg_m2=ARMATURE,
                     bench_effort_cap_Nm=BENCH_EFFORT_CAP,max_motor_torque_Nm=float(np.max(np.abs(M[:,j]))),
                     rmse_angle_deg=rmse(eq),rmse_velocity_rad_s=rmse(ev),
@@ -401,7 +384,7 @@ def write_results(out,args,runs,t,refs,volts,Q,D,M,V):
             for i,name in enumerate(names):
                 for j,kp in enumerate(KPS):
                     ax=axes[i,j]
-                    keys=[(kp,name,p) for p in ("rate","accel") if (kp,name,p) in plots]
+                    keys=[(kp,name,p) for p in ("rate",) if (kp,name,p) in plots]
                     if not keys:
                         ax.set_visible(False);continue
                     c,_,_=plots[keys[0]]
@@ -414,13 +397,12 @@ def write_results(out,args,runs,t,refs,volts,Q,D,M,V):
                     for key in keys:
                         _,q,dq=plots[key]
                         ax.plot(ft,np.rad2deg(q) if quantity=="position" else dq,
-                                color="#D28643" if key[2]=="rate" else "#158C80",
-                                label="Newton "+key[2],lw=1.2)
+                                color="#D28643", label="Newton M5",lw=1.2)
                     ax.set_title(f"{name} | Kp={kp}");ax.grid(alpha=.25)
                     ax.set_ylabel("deg" if quantity=="position" else "rad/s")
                     if i==0: ax.legend(fontsize=8)
                     if i==len(names)-1: ax.set_xlabel("Time (s)")
-            fig.suptitle(f"Newton native M5 | no load | {args.voltage} voltage / {args.delay_mode} delay")
+            fig.suptitle(f"Newton native M5 | no load | rate only | {args.voltage} voltage / {args.delay_mode} delay")
             fig.savefig(out/f"{group}_{quantity}_comparison.png",dpi=150)
             plt.close(fig)
     for p in sorted({row["profile"] for row in rows}):
@@ -436,7 +418,7 @@ def main():
     parser.add_argument("--voltage",choices=["measured","median"],default="measured")
     parser.add_argument("--delay-mode",choices=["estimated","fixed"],default="estimated")
     parser.add_argument("--delay-ms",type=float,default=5.0)
-    parser.add_argument("--profile",choices=["both","rate","accel"],default="both")
+    parser.add_argument("--profile",choices=["rate"],default="rate",help="Rate-only profile (acceleration disabled)")
     parser.add_argument("--quick",action="store_true",help="Smoke test: only Kp32 steps")
     parser.add_argument("--dry-run",action="store_true",help="Validate dataset and firmware profiles without launching Newton")
     if "--dry-run" not in sys.argv:
@@ -449,10 +431,10 @@ def main():
     suites=sorted(p for p in data.glob("bam_suite_*") if p.is_dir())
     suite=data/args.suite if args.suite else suites[-1] if suites else None
     if suite is None or not suite.is_dir():
-        raise FileNotFoundError("Dataset directory not found")
+        raise FileNotFoundError(f"Dataset folder not found: {suite}. Extract the ZIP first.")
     cases=load_cases(suite,args.delay_mode,args.delay_ms)
     if args.quick: cases=[c for c in cases if c.meta["kp"]==32 and c.meta["trajectory"]=="steps"]
-    profiles=("rate","accel") if args.profile=="both" else (args.profile,)
+    profiles=("rate",)
     runs,t,refs,volts,q0,dq0=build_schedule(cases,profiles,args.voltage)
     if args.dry_run:
         print("PASS: dataset, timestamps, unloaded status and firmware profile bounds")

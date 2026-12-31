@@ -1,0 +1,65 @@
+#usda 1.0
+(
+    defaultPrim = "Servo"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Servo" (
+    prepend apiSchemas = ["PhysicsArticulationRootAPI"]
+)
+{
+    def Xform "base" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0, 0, 0)
+        float3 physics:diagonalInertia = (0.000001, 0.000001, 0.000001)
+        float physics:mass = 0.001
+        quatf physics:principalAxes = (1, 0, 0, 0)
+
+        def Cube "visual"
+        {
+            double size = 0.005
+        }
+    }
+
+    def Xform "shaft" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0, 0, 0)
+        float3 physics:diagonalInertia = (1e-9, 1e-9, 1e-9)
+        float physics:mass = 0.000001
+        quatf physics:principalAxes = (1, 0, 0, 0)
+
+        def Cube "visual"
+        {
+            double size = 0.005
+        }
+    }
+
+    def PhysicsFixedJoint "root_fixed"
+    {
+        rel physics:body1 = </Servo/base>
+        point3f physics:localPos0 = (0, 0, 0)
+        point3f physics:localPos1 = (0, 0, 0)
+        quatf physics:localRot0 = (1, 0, 0, 0)
+        quatf physics:localRot1 = (1, 0, 0, 0)
+    }
+
+    def PhysicsRevoluteJoint "shaft_joint"
+    {
+        uniform token physics:axis = "Z"
+        rel physics:body0 = </Servo/base>
+        rel physics:body1 = </Servo/shaft>
+        point3f physics:localPos0 = (0, 0, 0)
+        point3f physics:localPos1 = (0, 0, 0)
+        quatf physics:localRot0 = (1, 0, 0, 0)
+        quatf physics:localRot1 = (1, 0, 0, 0)
+        float physics:lowerLimit = -179.9
+        float physics:upperLimit = 179.9
+    }
+}
+
