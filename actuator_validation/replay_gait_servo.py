@@ -1,13 +1,15 @@
 # RUN FROM biped_locomotion ROOT (conda activate biped_locomotion):
 # 1. Preview latest complete Newton dataset, no serial or motion:
 #    python -E actuator_validation/replay_gait_servo.py
-# 2. Read/check ID1..10, firmware, voltage, temperature and bus timing (no motion):
+# 2. Center the secured, UNLOADED servos one by one; verify and torque OFF:
+#    python -E actuator_validation/replay_gait_servo.py --center
+# 3. Read/check ID1..10, firmware, voltage, temperature and bus timing (no motion):
 #    python -E actuator_validation/replay_gait_servo.py --check
-# 3. First replay one gait on 10 secured UNLOADED servos, with rated supply:
+# 4. First replay one gait on 10 secured UNLOADED servos, with rated supply:
 #    python -E actuator_validation/replay_gait_servo.py --gait forward --execute
-# 4. Replay all six gaits on 10 servos:
+# 5. Replay all six gaits on 10 servos:
 #    python -E actuator_validation/replay_gait_servo.py --execute
-# 5. Reuse single-servo test:
+# 6. Reuse single-servo test:
 #    python -E actuator_validation/replay_gait_servo.py --joint L_knee --id 9 --execute
 # Optional: --dataset PATH, --port COM3, --sdk SDK_FOLDER, --out NEW_DIRECTORY
 # Voltage/temperature software thresholds are logged as warnings by default.
@@ -23,7 +25,8 @@ starts at measured shaft positions, with relative model angles (no wrapping).
 Abort and torque-off on firmware/status alarms, missed deadlines,
 communication failures, or Ctrl+C. Host voltage/temperature thresholds are
 warning-only by default; --strict-protection stops on confirmed violations.
-Preview is the default.
+Preview is the default. --center is a separate explicit, sequential motion
+operation for unloaded shafts; --check remains read-only.
 """
 from __future__ import annotations
 import argparse
@@ -46,6 +49,11 @@ ID_BY_JOINT = {
 DT = .020
 RAD = 2*math.pi/4096
 MARGIN = 32
+CENTER_COUNT = 2048
+CENTER_TOL = 12
+CENTER_INCREMENT = 24
+CENTER_PERIOD = .05
+CENTER_TIMEOUT = 20.0
 
 
 def load_case(path, mapping):
@@ -243,8 +251,70 @@ def goals_for(case,anchor,directions,config):
     for j,sid in enumerate(case["ids"]):
         lo,hi=config[sid]["min_count"]+MARGIN,config[sid]["max_count"]-MARGIN
         if goals[:,j].min()<lo or goals[:,j].max()>hi:
-            raise RuntimeError(f"ID {sid}: targets {goals[:,j].min()}..{goals[:,j].max()} outside {lo}..{hi}; power OFF and reposition unloaded shaft near center.")
+            raise RuntimeError(f"ID {sid}: targets {goals[:,j].min()}..{goals[:,j].max()} outside {lo}..{hi}; Run --center with secured, unloaded servos, then --check again.")
     return goals
+
+
+def center_servos(bus,cases,directions):
+    """Separate sequential homing; no EEPROM writes or simultaneous movement."""
+    c=cases[0]; ids=c["ids"]
+    bus.preflight(ids,c["kp"])
+    center=np.full(len(ids),CENTER_COUNT,dtype=np.int64)
+    # Check entire replay fits even with residual centering tolerance.
+    for case in cases:
+        goals_for(case,center-CENTER_TOL,directions,bus.config)
+        goals_for(case,center+CENTER_TOL,directions,bus.config)
+    print("CENTER: secure all free shafts; one servo moves at a time. Ctrl+C stops.",flush=True)
+    for sid in ids:
+        initial=bus.feedback(sid)
+        current=initial["pos"]
+        print(f"ID {sid}: encoder {current} -> {CENTER_COUNT}",flush=True)
+        if abs(current-CENTER_COUNT)<=CENTER_TOL:
+            continue
+        # Stage the actual starting position before enabling torque.
+        # Increment goal gradually, with bounded tracking error.
+        try:
+            bus.sync_move([sid],[current])
+            if bus.read(sid,40)==0: bus.torque(sid,1)
+            time.sleep(CENTER_PERIOD)
+            if abs(bus.feedback(sid)["pos"]-current)>CENTER_TOL:
+                raise RuntimeError(f"ID {sid}: unexpected motion at initial anchor")
+            deadline=time.perf_counter()+CENTER_TIMEOUT
+            goal=current
+            settled=0
+            while time.perf_counter()<deadline:
+                f=bus.feedback(sid)
+                if abs(f["pos"]-goal)<=2*CENTER_INCREMENT:
+                    delta=CENTER_COUNT-goal
+                    if delta:
+                        goal+=max(-CENTER_INCREMENT,min(CENTER_INCREMENT,delta))
+                        bus.sync_move([sid],[goal])
+                        settled=0
+                    elif abs(f["pos"]-CENTER_COUNT)<=CENTER_TOL and abs(f["speed"])<=50:
+                        settled+=1
+                        if settled>=3: break
+                    else:
+                        settled=0
+                else:
+                    settled=0
+                time.sleep(CENTER_PERIOD)
+            else:
+                raise RuntimeError(f"ID {sid}: center timeout, last encoder={f['pos']}, goal={goal}")
+        finally:
+            bus.off()
+        actual=bus.feedback(sid)["pos"]
+        if abs(actual-CENTER_COUNT)>CENTER_TOL:
+            raise RuntimeError(f"ID {sid}: center readback {actual} outside tolerance after torque OFF")
+        print(f"PASS ID {sid}: encoder {actual}, torque OFF",flush=True)
+    # Read all again after the last move, not just each immediate readback.
+    fb=bus.batch_feedback(ids)
+    actual=np.array([f["pos"] for f in fb],dtype=np.int64)
+    for i,sid in enumerate(ids):
+        if abs(actual[i]-CENTER_COUNT)>CENTER_TOL or bus.read(sid,40)!=0:
+            raise RuntimeError(f"ID {sid}: final center/torque verification failed, encoder={actual[i]}")
+    for case in cases: goals_for(case,actual,directions,bus.config)
+    print("PASS center: "+", ".join(f"ID {sid}={v}" for sid,v in zip(ids,actual))
+          +"; all torque OFF. Run --check next.",flush=True)
 
 
 FIELDS=["sample","joint","servo_id","t_nominal_s","t_feedback_s","t_send_s","t_tx_end_s",
@@ -396,6 +466,7 @@ def main():
     p.add_argument("--out",type=Path)
     p.add_argument("--strict-protection",action="store_true",help="Stop on confirmed host voltage/temperature threshold violations; default logs warnings only")
     action=p.add_mutually_exclusive_group()
+    action.add_argument("--center",action="store_true",help="Sequentially center secured, UNLOADED shafts at encoder 2048; verify torque OFF")
     action.add_argument("--check",action="store_true",help="Read-only hardware preflight and bandwidth; no motion")
     action.add_argument("--execute",action="store_true",help="Run one or ten secured UNLOADED servos")
     a=p.parse_args()
@@ -417,8 +488,8 @@ def main():
         excursion=np.rad2deg(np.ptp(c["ref"],axis=0))
         rate=np.max(np.abs(np.diff(c["ref"],axis=0)),axis=0)/DT
         print(f"{c['gait']}: {len(c['t'])} ticks, Vin={c['vin']:.2f} V, max excursion={excursion.max():.2f} deg, peak cmd rate={rate.max():.3f} rad/s; Kp={c['kp'].tolist()}")
-    if not (a.check or a.execute):
-        print("PREVIEW ONLY: no serial access. Use --check before --execute.");return
+    if not (a.check or a.execute or a.center):
+        print("PREVIEW ONLY: no serial access. Use --center if needed, --check, then --execute.");return
     if not (a.sdk/"scservo_sdk").is_dir():
         raise FileNotFoundError(f"SDK folder not found: {a.sdk}; set --sdk to containing folder")
     sys.path.insert(0,str(a.sdk))
@@ -437,6 +508,9 @@ def main():
             return
         if not hasattr(packet,"SyncWritePosEx") or not hasattr(packet,"groupSyncWrite"):
             raise RuntimeError("SCServo SDK lacks Sync Write API")
+        if a.center:
+            center_servos(bus,cases,directions)
+            return
         tag="10joints" if len(mapping)==10 else f"ID{next(iter(mapping.values())):02d}_{next(iter(mapping))}"
         out=a.out or ROOT/"data"/(f"gait_replay_servo_{tag}_"+datetime.now().strftime("%Y%m%d_%H%M%S"))
         out.mkdir(parents=True,exist_ok=False)
